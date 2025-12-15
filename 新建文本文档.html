@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>粒子手势交互</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+html,body{
+    margin:0;
+    padding:0;
+    overflow:hidden;
+    background:#000;
+    font-family:Arial,Helvetica,sans-serif;
+}
+#tip{
+    position:fixed;
+    top:12px;
+    left:12px;
+    color:#8ff;
+    font-size:14px;
+    z-index:10;
+    pointer-events:none;
+}
+#mask{
+    position:fixed;
+    inset:0;
+    background:#000;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    color:#8ff;
+    font-size:18px;
+    z-index:20;
+    cursor:pointer;
+}
+</style>
+</head>
+<body>
+
+<div id="tip">
+☝️ 食指：赵雅琪 ｜ ✌️ 食+中：暴富 ｜ ✋ 张合：扩散
+</div>
+
+<div id="mask">点击开始（需要摄像头权限）</div>
+
+<video id="video" playsinline style="display:none"></video>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.150.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+<script>
+// ================= Three.js =================
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0x000000,15,50);
+
+const camera = new THREE.PerspectiveCamera(70,innerWidth/innerHeight,0.1,100);
+camera.position.z = 25;
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+document.body.appendChild(renderer.domElement);
+
+// ================= 粒子 =================
+const COUNT = 9000;
+const geo = new THREE.BufferGeometry();
+const pos = new Float32Array(COUNT*3);
+const tgt = new Float32Array(COUNT*3);
+
+for(let i=0;i<COUNT;i++){
+    pos[i*3]=(Math.random()-0.5)*30;
+    pos[i*3+1]=(Math.random()-0.5)*20;
+    pos[i*3+2]=(Math.random()-0.5)*10;
+    tgt.set(pos.slice(i*3,i*3+3),i*3);
+}
+geo.setAttribute('position',new THREE.BufferAttribute(pos,3));
+
+const mat = new THREE.ShaderMaterial({
+    transparent:true,
+    depthWrite:false,
+    blending:THREE.AdditiveBlending,
+    uniforms:{
+        uTime:{value:0},
+        uColor:{value:new THREE.Color(0x00ffff)}
+    },
+    vertexShader:`
+        uniform float uTime;
+        varying float vA;
+        void main(){
+            vec3 p = position;
+            p.z += sin(uTime + p.x*0.3)*0.4;
+            vA = 1.0 - smoothstep(20.0,40.0,length(p));
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(p,1.0);
+            gl_PointSize = 5.5;
+        }
+    `,
+    fragmentShader:`
+        uniform vec3 uColor;
+        varying float vA;
+        void main(){
+            float d = length(gl_PointCoord-0.5);
+            float a = smoothstep(0.5,0.0,d);
+            gl_FragColor = vec4(uColor,a*vA);
+        }
+    `
+});
+
+const points = new THREE.Points(geo,mat);
+scene.add(points);
+
+// ================= 文字采样 =================
+function textShape(txt){
+    const c=document.createElement("canvas");
+    const ctx=c.getContext("2d");
+    c.width=500;c.height=220;
+    ctx.fillStyle="#000";
+    ctx.fillRect(0,0,c.width,c.height);
+    ctx.fillStyle="#fff";
+    ctx.font='bold 120px "Microsoft YaHei",Arial';
+    ctx.textAlign="center";
+    ctx.textBaseline="middle";
+    ctx.fillText(txt,250,120);
+
+    const d=ctx.getImageData(0,0,c.width,c.height).data;
+    const arr=[];
+    for(let y=0;y<c.height;y+=2){
+        for(let x=0;x<c.width;x+=2){
+            if(d[(y*c.width+x)*4]>200){
+                arr.push({
+                    x:(x-250)*0.06,
+                    y:(110-y)*0.06,
+                    z:(Math.random()-0.5)*2
+                });
+            }
+        }
+    }
+    return arr;
+}
+
+const SHAPE1 = textShape("赵雅琪");
+const SHAPE2 = textShape("暴富");
+
+// ================= 手势 =================
+const G={NONE:0,A:1,B:2};
+let cur=0,cnt=0,spread=1.2;
+
+function up(t,p,w){
+    return Math.hypot(t.x-w.x,t.y-w.y)>
+           Math.hypot(p.x-w.x,p.y-w.y)*1.15;
+}
+
+function apply(shape){
+    for(let i=0;i<COUNT;i++){
+        const p=shape[i%shape.length];
+        tgt[i*3]=p.x*spread;
+        tgt[i*3+1]=p.y*spread;
+        tgt[i*3+2]=p.z;
+    }
+}
+
+// ================= MediaPipe =================
+const video=document.getElementById("video");
+const hands=new Hands({
+    locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+});
+
+hands.setOptions({
+    maxNumHands:1,
+    minDetectionConfidence:0.6,
+    minTrackingConfidence:0.6
+});
+
+hands.onResults(r=>{
+    if(!r.multiHandLandmarks?.length)return;
+    const l=r.multiHandLandmarks[0],w=l[0];
+
+    const i=up(l[8],l[6],w);
+    const m=up(l[12],l[10],w);
+
+    const d=Math.hypot(l[8].x-w.x,l[8].y-w.y);
+    spread+=(THREE.MathUtils.clamp(d*4,0.6,3)-spread)*0.15;
+
+    let g=G.NONE;
+    if(i&&!m)g=G.A;
+    if(i&&m) g=G.B;
+
+    if(g===cur)cnt=0;
+    else if(++cnt>6){cur=g;cnt=0;}
+
+    if(cur===G.A)apply(SHAPE1);
+    if(cur===G.B)apply(SHAPE2);
+});
+
+// ================= 启动 =================
+document.getElementById("mask").onclick=()=>{
+    document.getElementById("mask").remove();
+    const cam=new Camera(video,{
+        onFrame:async()=>{await hands.send({image:video});},
+        width:640,height:480
+    });
+    cam.start();
+};
+
+// ================= 动画 =================
+function animate(t){
+    requestAnimationFrame(animate);
+    mat.uniforms.uTime.value=t*0.001;
+    for(let i=0;i<pos.length;i++){
+        pos[i]+=(tgt[i]-pos[i])*0.08;
+    }
+    geo.attributes.position.needsUpdate=true;
+    renderer.render(scene,camera);
+}
+animate();
+
+addEventListener("resize",()=>{
+    camera.aspect=innerWidth/innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+</body>
+</html>
